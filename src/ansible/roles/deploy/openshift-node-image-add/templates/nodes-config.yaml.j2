@@ -1,0 +1,78 @@
+---
+# Generated for oc adm node-image create (day-2 add worker).
+# Hosts: inventory workers in the current play (--limit scopes the set).
+{% if ntp_servers is defined and (ntp_servers | length) > 0 %}
+additionalNTPSources:
+{% for ntp in ntp_servers %}
+  - {{ ntp }}
+{% endfor %}
+{% endif %}
+hosts:
+{% for node in node_image_target_hosts %}
+  - hostname: {{ node }}
+    interfaces:
+      - name: {{ hostvars[node].nic1.name | default(node + '-nic1') }}
+        macAddress: "{{ hostvars[node].nic1.mac_address }}"
+{% if hostvars[node].nic2 is defined %}
+      - name: {{ hostvars[node].nic2.name | default(node + '-nic2') }}
+        macAddress: "{{ hostvars[node].nic2.mac_address }}"
+{% endif %}
+{% if hostvars[node].root_device_hint is defined %}
+    rootDeviceHints:
+      deviceName: {{ hostvars[node].root_device_hint }}
+{% elif hostvars[node].disks is defined and (hostvars[node].disks | length) > 0 and hostvars[node].disks[0].path is defined %}
+    rootDeviceHints:
+      deviceName: {{ hostvars[node].disks[0].path }}
+{% endif %}
+{% if hostvars[node].nic1.ipv4 is defined or hostvars[node].nic2 is defined %}
+    networkConfig:
+      interfaces:
+        - name: {{ hostvars[node].nic1.name | default(node + '-nic1') }}
+          type: ethernet
+          state: up
+          mac-address: "{{ hostvars[node].nic1.mac_address }}"
+          ipv4:
+{% if hostvars[node].nic1.ipv4 is defined %}
+            enabled: true
+            dhcp: false
+            address:
+              - ip: {{ hostvars[node].nic1.ipv4 }}
+                prefix-length: {{ hostvars[node].nic1.prefix_length }}
+{% else %}
+            enabled: true
+            dhcp: true
+{% endif %}
+          ipv6:
+            enabled: false
+{% if hostvars[node].nic2 is defined %}
+        - name: {{ hostvars[node].nic2.name | default(node + '-nic2') }}
+          type: ethernet
+          state: up
+          mac-address: "{{ hostvars[node].nic2.mac_address }}"
+          mtu: 9000
+          ipv4:
+            enabled: false
+          ipv6:
+            enabled: false
+{% endif %}
+{% if hostvars[node].dns is defined or hostvars[node].nic1.dns is defined or hostvars[node].dns_servers is defined or (dns_servers is defined) %}
+      dns-resolver:
+        config:
+          server:
+{% for server in (hostvars[node].dns | default(hostvars[node].nic1.dns | default(hostvars[node].dns_servers | default(dns_servers)))) %}
+            - {{ server }}
+{% endfor %}
+{% endif %}
+{% if hostvars[node].next_hop is defined %}
+      routes:
+        config:
+          - destination: 0.0.0.0/0
+            next-hop-address: {{ hostvars[node].next_hop }}
+            next-hop-interface: {{ hostvars[node].nic1.name | default(node + '-nic1') }}
+            table-id: 254
+{% endif %}
+{% endif %}
+{% endfor %}
+{% if rhcos_ssh_pub_key is defined and rhcos_ssh_pub_key | length > 0 %}
+sshKey: {{ rhcos_ssh_pub_key }}
+{% endif %}

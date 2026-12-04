@@ -1,0 +1,118 @@
+---
+# Mount day-2 node ISO as virtual media and one-time boot from virtual CD.
+# Prefers HPE iLO (ilo_address). Falls back to Dell iDRAC dig hostname path.
+
+- name: Mount node ISO and boot from Virtual CD drive block
+  block:
+    - name: Eject Virtual CD drive
+      include_tasks: eject-virtual-cd.yaml
+
+    - name: pause for 10 seconds
+      pause:
+        seconds: 10
+
+    - name: Insert node ISO as Virtual Media (iLO Redfish)
+      when: ilo_address is defined and (ilo_address | length) > 0
+      community.general.redfish_command:
+        category: Manager
+        command: VirtualMediaInsert
+        baseuri: "{{ ilo_address }}"
+        username: "{{ ilo_admin_user }}"
+        password: "{{ ilo_admin_password }}"
+        resource_id: "{{ ilo_virtual_media_resource_id | default('1') }}"
+        virtual_media:
+          image_url: "{{ web_server.http_base_url }}/{{ node_image_iso_file_name }}"
+          media_types:
+            - CD
+            - DVD
+      register: mount_node_iso_operation
+      until: mount_node_iso_operation is not failed
+      retries: 2
+      delay: 30
+
+    - name: Set one-time boot from virtual CD (iLO Redfish)
+      when: ilo_address is defined and (ilo_address | length) > 0
+      community.general.redfish_command:
+        category: Systems
+        command: SetOneTimeBoot
+        baseuri: "{{ ilo_address }}"
+        username: "{{ ilo_admin_user }}"
+        password: "{{ ilo_admin_password }}"
+        bootdevice: "{{ ilo_one_time_boot_device | default('Cd') }}"
+      register: ilo_one_time_boot
+
+    - name: Force restart to boot node ISO (iLO Redfish)
+      when: ilo_address is defined and (ilo_address | length) > 0
+      community.general.redfish_command:
+        category: Systems
+        command: PowerForceRestart
+        baseuri: "{{ ilo_address }}"
+        username: "{{ ilo_admin_user }}"
+        password: "{{ ilo_admin_password }}"
+      register: ilo_power_restart
+
+    - name: Show iLO boot result
+      when: ilo_address is defined and (ilo_address | length) > 0
+      debug:
+        msg:
+          - "Mounted {{ web_server.http_base_url }}/{{ node_image_iso_file_name }} on iLO {{ ilo_address }}"
+          - "{{ ilo_one_time_boot.msg | default(ilo_one_time_boot) }}"
+          - "{{ ilo_power_restart.msg | default(ilo_power_restart) }}"
+
+    - name: Create idrac session
+      when: ilo_address is not defined or (ilo_address | length) == 0
+      dellemc.openmanage.idrac_session:
+        hostname: "{{ lookup('community.general.dig', 'idrac-' ~ inventory_hostname) }}"
+        username: "{{ idrac_admin_user }}"
+        password: "{{ idrac_admin_password }}"
+        validate_certs: False
+        state: present
+      register: idrac_login_info
+
+    - name: Mount node ISO
+      when: ilo_address is not defined or (ilo_address | length) == 0
+      dellemc.openmanage.idrac_virtual_media:
+        idrac_ip: "{{ lookup('community.general.dig', 'idrac-' ~ inventory_hostname) }}"
+        idrac_user: "{{ idrac_admin_user }}"
+        idrac_password: "{{ idrac_admin_password }}"
+        validate_certs: False
+        force: True
+        virtual_media:
+          - insert: true
+            image: "{{ web_server.http_base_url }}/{{ node_image_iso_file_name }}"
+            media_type: "CD"
+            index: 1
+      register: mount_node_iso_operation
+      until: mount_node_iso_operation is not failed
+      retries: 2
+      delay: 30
+
+    - name: Configure the boot source override to boot from CD
+      when: ilo_address is not defined or (ilo_address | length) == 0
+      dellemc.openmanage.idrac_boot:
+        idrac_ip: "{{ lookup('community.general.dig', 'idrac-' ~ inventory_hostname) }}"
+        x_auth_token: "{{ idrac_login_info.x_auth_token }}"
+        validate_certs: False
+        boot_source_override_mode: uefi
+        boot_source_override_target: uefi_target
+        uefi_target_boot_source_override: "{{ virtual_media_uefi_path }}"
+        boot_source_override_enabled: once
+        reset_type: "force_restart"
+        job_wait_timeout: 600
+        job_wait: True
+      ignore_errors: True
+      register: one_time_boot_operation
+
+  always:
+    - name: Delete Session
+      dellemc.openmanage.idrac_session:
+        hostname: "{{ lookup('community.general.dig', 'idrac-' ~ inventory_hostname) }}"
+        x_auth_token: "{{ idrac_login_info.x_auth_token }}"
+        session_id: "{{ idrac_login_info.session_data.Id }}"
+        validate_certs: False
+        state: absent
+      when:
+        - ilo_address is not defined or (ilo_address | length) == 0
+        - idrac_login_info is defined
+        - idrac_login_info.x_auth_token is defined
+      ignore_errors: True

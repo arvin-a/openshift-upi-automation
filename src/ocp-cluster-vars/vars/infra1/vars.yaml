@@ -61,3 +61,7 @@ ocp_virt_install: true # Set to True to install OCP Virtualization
 
 ## RHACM Operator vars
 rhacm_operator_channel: release-2.16
+
+## ACM import — leave disabled on the hub itself (local-cluster). Enable only on spokes
+## in that cluster's vars.yaml (see tenant1 for the full variable set).
+acm_import_enabled: false

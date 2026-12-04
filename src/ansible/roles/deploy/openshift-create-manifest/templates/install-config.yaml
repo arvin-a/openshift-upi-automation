@@ -15,12 +15,12 @@ capabilities:
     - CloudCredential
 compute:
 - name: worker
-  replicas: {{ groups['worker'] | length }}
+  replicas: {{ install_config_worker_replicas }}
   hyperthreading: Enabled
   architecture: amd64
 controlPlane:
   name: master 
-  replicas: {{ groups['control'] | length }}
+  replicas: {{ install_config_control_replicas }}
   hyperthreading: Enabled   
   architecture: amd64
 metadata:

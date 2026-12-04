@@ -1,7 +1,15 @@
 ---
+- name: Validate Secure Boot via Redfish
+  include_tasks: validate-secure-boot.yaml
+  when: action == 'validate-secure-boot'
+
 - name: Mount Agent ISO and reboot node from Virtual CD drive
   include_tasks: mount-agent-iso.yaml
   when: action == 'mount-agent-iso'
+
+- name: Mount day-2 node ISO and reboot from Virtual CD drive
+  include_tasks: mount-node-iso.yaml
+  when: action == 'mount-node-iso'
 
 - name: Eject Virtual CD drive
   include_tasks: eject-virtual-cd.yaml

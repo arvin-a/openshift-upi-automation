@@ -1,0 +1,111 @@
+---
+# Day-2: add BM worker(s) to an existing ABI/OCP cluster via oc adm node-image.
+# Does NOT run deco and does NOT rebuild the day-0 Agent ISO.
+#
+# Prerequisites:
+#   - Cluster already installed; cluster_kubeconfig present
+#   - New host(s) in inventory under worker with type: bm, nic1.mac_address,
+#     nic1.ipv4 (for monitor), and ilo_address (HPE) or idrac-<hostname> DNS (Dell)
+#   - DHCP/DNS ready for the new node
+#
+# cd to ansible directory
+# export CLUSTER_NAME=infra1
+# ansible-playbook playbooks/openshift-kvm-bm-add-node.yaml \
+#   -i ../ocp-cluster-vars/vars/$CLUSTER_NAME/inventory.yaml \
+#   -e cluster_name=$CLUSTER_NAME \
+#   --vault-password-file ./vault-password-file \
+#   --limit <new-worker-hostname>
+#
+# Useful tags:
+#   --tags node-image-create
+#   --tags bm-secure-boot-check,bm-boot-node-iso
+#   --tags node-image-monitor
+#   --tags eject-virtual-cd
+
+- name: Clear errors
+  hosts: all:localhost
+  connection: local
+  tasks:
+    - meta: clear_host_errors
+  tags:
+    - always
+
+- name: Load configs
+  hosts: all:localhost
+  connection: local
+  roles:
+    - role: common/ansible-config-load
+      action: base
+  tags:
+    - always
+
+- name: Load cluster configs
+  hosts: ocp_nodes:localhost
+  connection: local
+  roles:
+    - role: common/ansible-config-load
+      action: cluster-config
+  tags:
+    - always
+
+- name: Create and stage day-2 node ISO
+  hosts: worker
+  connection: local
+  gather_facts: false
+  roles:
+    - role: deploy/openshift-node-image-add
+      action: create
+      when: type == "bm"
+  tags:
+    - node-image-create
+    - add-node
+
+- name: Validate Secure Boot on nodes being added
+  hosts: worker
+  connection: local
+  gather_facts: false
+  roles:
+    - role: common/idrac-operations
+      action: validate-secure-boot
+      when: type == "bm"
+  tags:
+    - bm-secure-boot-check
+    - add-node
+
+- name: Mount node ISO and boot bare metal workers
+  hosts: worker
+  connection: local
+  gather_facts: false
+  roles:
+    - role: common/idrac-operations
+      action: mount-node-iso
+      when: type == "bm"
+  tags:
+    - bm-boot-node-iso
+    - add-node
+
+- name: Monitor node join and approve CSRs
+  hosts: worker
+  connection: local
+  gather_facts: false
+  environment:
+    KUBECONFIG: "{{ cluster_kubeconfig }}"
+  roles:
+    - role: deploy/openshift-node-image-add
+      action: monitor
+      when: type == "bm"
+  tags:
+    - node-image-monitor
+    - add-node
+
+- name: Eject Virtual CD after join
+  hosts: worker
+  connection: local
+  gather_facts: false
+  roles:
+    - role: common/idrac-operations
+      action: eject-cd
+      when: type == "bm"
+  tags:
+    - eject-virtual-cd
+    - add-node

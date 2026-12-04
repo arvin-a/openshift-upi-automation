@@ -1,0 +1,56 @@
+---
+# Validate Secure Boot via HPE iLO Redfish before mounting Agent ISO.
+# Uses iLO IP (ilo_address) — no DNS/hostname lookup.
+# Path override: ilo_secure_boot_uri_path (default /redfish/v1/Systems/1/SecureBoot)
+
+- name: Query Secure Boot state via iLO Redfish
+  ansible.builtin.uri:
+    url: "https://{{ ilo_address }}{{ ilo_secure_boot_uri_path | default('/redfish/v1/Systems/1/SecureBoot') }}"
+    method: GET
+    user: "{{ ilo_admin_user }}"
+    password: "{{ ilo_admin_password }}"
+    force_basic_auth: true
+    validate_certs: false
+    status_code: 200
+    return_content: true
+  register: ilo_secure_boot
+
+- name: Determine if Secure Boot is enabled
+  ansible.builtin.set_fact:
+    ilo_secure_boot_enabled: "{{ (ilo_secure_boot.json.SecureBootEnable | default(false) | bool) or ((ilo_secure_boot.json.SecureBootCurrentBoot | default('') | lower) in ['enabled', 'enabledsecureboot']) }}"
+    ilo_secure_boot_disabled_address: "{{ '' if ((ilo_secure_boot.json.SecureBootEnable | default(false) | bool) or ((ilo_secure_boot.json.SecureBootCurrentBoot | default('') | lower) in ['enabled', 'enabledsecureboot'])) else ilo_address }}"
+
+- name: Report Secure Boot enabled
+  ansible.builtin.debug:
+    msg: >-
+      Secure Boot is enabled on iLO {{ ilo_address }}
+      (SecureBootEnable={{ ilo_secure_boot.json.SecureBootEnable | default('n/a') }},
+      SecureBootCurrentBoot={{ ilo_secure_boot.json.SecureBootCurrentBoot | default('n/a') }})
+  when: ilo_secure_boot_enabled | bool
+
+- name: Inform when Secure Boot is not enabled
+  ansible.builtin.debug:
+    msg: >-
+      Secure Boot is NOT enabled on iLO {{ ilo_address }}
+      (SecureBootEnable={{ ilo_secure_boot.json.SecureBootEnable | default('n/a') }},
+      SecureBootCurrentBoot={{ ilo_secure_boot.json.SecureBootCurrentBoot | default('n/a') }})
+  when: not (ilo_secure_boot_enabled | bool)
+
+- name: Summarize iLOs without Secure Boot enabled
+  ansible.builtin.debug:
+    msg: >-
+      Secure Boot is not enabled on the following iLO addresses:
+      {{
+        ansible_play_hosts
+        | map('extract', hostvars, 'ilo_secure_boot_disabled_address')
+        | select('truthy')
+        | list
+        | join(', ')
+      }}
+  when: >-
+    (ansible_play_hosts
+     | map('extract', hostvars, 'ilo_secure_boot_disabled_address')
+     | select('truthy')
+     | list
+     | length) > 0
+  run_once: true

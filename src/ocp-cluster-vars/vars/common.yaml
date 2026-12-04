@@ -35,6 +35,9 @@ ocp_skip_download_artifacts: true
 oc_bin: "/usr/local/bin/oc"
 openshift_install_bin: "/usr/local/bin/openshift-install"
 butane_bin: "/usr/local/bin/butane"
+# Full path to nmstatectl on the Ansible controller (required for agent-config networkConfig / nic2).
+# Uncomment and set if the playbook still cannot find nmstatectl:
+# nmstatectl_bin: "/usr/local/bin/nmstatectl"
 
 # Leave in place for roles that still reference URLs; unused when ocp_skip_download_artifacts is true.
 ocp_bin_base_url: "https://mirror.openshift.com/pub/openshift-v4/clients/ocp"
@@ -53,6 +56,20 @@ agent_iso_file_path: "{{ staging_dir }}/{{ agent_iso_file_name }}"
 kubeconfig_src_path: "{{ ocp_install_dir }}/auth/kubeconfig"
 kubeadmin_password_src_path: "{{ ocp_install_dir }}/auth/kubeadmin-password"
 bootstrap_ign: "{{ ocp_install_dir }}/bootstrap-pointer.ign"
+
+###############################################################################
+# Day-2 node ISO (oc adm node-image) — add BM workers to an existing cluster
+###############################################################################
+node_image_dir: "{{ staging_dir }}/node-image"
+node_image_iso_file_name: "node.x86_64.iso"
+node_image_iso_file_path: "{{ node_image_dir }}/{{ node_image_iso_file_name }}"
+node_image_pull_secret_path: "{{ node_image_dir }}/pull-secret.json"
+# Optional: override ISO output name passed to oc adm node-image create -o
+node_image_output_name: "{{ node_image_iso_file_name }}"
+# Join wait: approve CSRs in a loop (bootstrap + post-reboot waves)
+node_image_join_retries: 60
+node_image_join_delay_seconds: 30
+node_image_monitor_timeout_seconds: 45
 
 ###############################################################################
 # HTTP server that hosts the Agent ISO (BM iDRAC virtual media URL)
@@ -74,6 +91,12 @@ agent_iso_http_url:
 ###############################################################################
 idrac_admin_user: "CHANGEME"
 idrac_admin_password: "CHANGEME"
+
+# HPE iLO (day-2 Secure Boot check / VirtualMediaInsert). Per-host ilo_address in inventory.
+ilo_admin_user: "{{ idrac_admin_user }}"
+ilo_admin_password: "{{ idrac_admin_password }}"
+ilo_virtual_media_resource_id: "1"
+ilo_one_time_boot_device: "Cd"
 
 rhcos_ssh_pub_key: "ssh-ed25519 CHANGEME comment"
 
@@ -107,6 +130,7 @@ cert_manager_webhook_rollout_timeout: 10m
 
 ###############################################################################
 # Optional disconnected registry mirrors (uncomment and set client mirror host)
+# Used for install-config imageContentSources and platform ITMS.
 ###############################################################################
 # image_content_sources:
 #   - source: quay.io
@@ -115,6 +139,15 @@ cert_manager_webhook_rollout_timeout: 10m
 #   - source: registry.redhat.io
 #     mirrors:
 #       - registry.example.com/mirror/registry.redhat.io
+
+###############################################################################
+# OLM mirror resources for agent ISO (IDMS + CatalogSource)
+# Workflow: you hand imageset-config.yaml to the mirroring team; they run oc-mirror
+# elsewhere and return IDMS + CatalogSource YAMLs. Place those files in this dir
+# (no local oc-mirror). They are copied into openshift/ before agent create image.
+###############################################################################
+mirror_cluster_resources_dir: "{{ config_dir }}/mirror-resources"
+
 
 # Legacy keys (unused when config_secrets_source is static; kept for reference)
 bitwarden_secrets_cli: "/usr/bin/bws"
@@ -134,3 +167,4 @@ cloudflare_api_token_vault_key: cloudflare_api_token
 
 # Skip writing kubeconfig back to Bitwarden after install
 openshift_credentials_store_enabled: false
+

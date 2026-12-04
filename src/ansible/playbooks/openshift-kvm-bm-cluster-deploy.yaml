@@ -86,9 +86,20 @@
   tags:
     - kvm-deploy-vms
 
+- name: Validate Secure Boot on bare metal nodes
+  hosts: worker
+  connection: local
+  roles:
+    - role: common/idrac-operations
+      action: validate-secure-boot
+      when: type == "bm"
+  tags:
+    - bm-deploy
+    - bm-secure-boot-check
+
 - name: Deploy bare metal workers
   hosts: worker
-  connection: local 
+  connection: local
   roles:
     - role: common/idrac-operations
       action: mount-agent-iso

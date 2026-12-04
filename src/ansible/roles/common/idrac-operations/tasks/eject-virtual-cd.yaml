@@ -1,5 +1,21 @@
 ---
-- name: Eject Virtual CD block
+- name: Eject Virtual Media via HPE iLO Redfish
+  when: ilo_address is defined and (ilo_address | length) > 0
+  community.general.redfish_command:
+    category: Manager
+    command: VirtualMediaEject
+    baseuri: "{{ ilo_address }}"
+    username: "{{ ilo_admin_user }}"
+    password: "{{ ilo_admin_password }}"
+    resource_id: "{{ ilo_virtual_media_resource_id | default('1') }}"
+    virtual_media:
+      media_types:
+        - CD
+        - DVD
+  ignore_errors: true
+
+- name: Eject Virtual CD via Dell iDRAC
+  when: ilo_address is not defined or (ilo_address | length) == 0
   block:
     - name: Create Session for eject virtual cd drive
       dellemc.openmanage.idrac_session:
@@ -30,5 +46,5 @@
         session_id: "{{ eject_login_info.session_data.Id }}"
         validate_certs: False
         state: absent
-      when: eject_login_info.x_auth_token is defined
+      when: eject_login_info is defined and eject_login_info.x_auth_token is defined
       ignore_errors: True

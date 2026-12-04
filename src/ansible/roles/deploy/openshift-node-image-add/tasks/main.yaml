@@ -1,0 +1,22 @@
+---
+# Day-2 add BM worker via oc adm node-image.
+# action: create | monitor
+#
+# Target hosts = current play hosts (use --limit <hostname>).
+# Override with -e node_image_target_hosts='["fqdn"]' if needed.
+
+- name: Resolve node-image target hosts
+  ansible.builtin.set_fact:
+    node_image_target_hosts: "{{ ansible_play_hosts | list }}"
+  run_once: true
+  when: node_image_target_hosts is not defined
+
+- name: Create and stage day-2 node ISO
+  ansible.builtin.include_tasks: create.yaml
+  when: action == 'create'
+  run_once: true
+
+- name: Monitor join and approve CSRs
+  ansible.builtin.include_tasks: monitor.yaml
+  when: action == 'monitor'
+  run_once: true

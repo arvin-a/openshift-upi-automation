@@ -1,0 +1,125 @@
+---
+# Import a standalone (non-HCP) OpenShift cluster into a central ACM/MCE hub
+# using ManagedCluster + KlusterletAddonConfig + auto-import-secret (kubeconfig).
+#
+# Requires:
+#   - acm_import_enabled: true
+#   - acm_hub_kubeconfig: path to hub cluster-admin kubeconfig
+#   - cluster_kubeconfig: path to spoke kubeconfig (from openshift-save-cluster-credentials)
+
+- name: Skip ACM import when disabled
+  ansible.builtin.debug:
+    msg: "acm_import_enabled is false — skipping ACM managed-cluster import"
+  when: not (acm_import_enabled | default(false) | bool)
+
+- name: Validate ACM import inputs
+  when: acm_import_enabled | default(false) | bool
+  block:
+    - name: Require acm_hub_kubeconfig
+      ansible.builtin.assert:
+        that:
+          - acm_hub_kubeconfig is defined
+          - acm_hub_kubeconfig | length > 0
+        fail_msg: >
+          acm_import_enabled is true but acm_hub_kubeconfig is empty.
+          Set acm_hub_kubeconfig to the central ACM hub kubeconfig path
+          (for O^3 tenants this is usually infra_cluster_kubeconfig).
+
+    - name: Require hub kubeconfig file
+      ansible.builtin.stat:
+        path: "{{ acm_hub_kubeconfig }}"
+      register: acm_hub_kubeconfig_stat
+
+    - name: Fail if hub kubeconfig missing
+      ansible.builtin.assert:
+        that:
+          - acm_hub_kubeconfig_stat.stat.exists
+        fail_msg: "ACM hub kubeconfig not found at {{ acm_hub_kubeconfig }}"
+
+    - name: Require spoke kubeconfig file
+      ansible.builtin.stat:
+        path: "{{ cluster_kubeconfig }}"
+      register: acm_spoke_kubeconfig_stat
+
+    - name: Fail if spoke kubeconfig missing
+      ansible.builtin.assert:
+        that:
+          - acm_spoke_kubeconfig_stat.stat.exists
+        fail_msg: "Spoke kubeconfig not found at {{ cluster_kubeconfig }}"
+
+- name: Import cluster into ACM hub
+  when: acm_import_enabled | default(false) | bool
+  block:
+    - name: Load spoke kubeconfig for ManagedCluster client config
+      ansible.builtin.set_fact:
+        acm_spoke_kubeconfig_yaml: "{{ lookup('file', cluster_kubeconfig) | from_yaml }}"
+
+    - name: Set ManagedCluster API URL from spoke kubeconfig
+      ansible.builtin.set_fact:
+        acm_managed_cluster_api_url: "{{ acm_managed_cluster_api_url if (acm_managed_cluster_api_url | default('') | length > 0) else acm_spoke_kubeconfig_yaml.clusters[0].cluster.server }}"
+
+    - name: Set ManagedCluster CA bundle from spoke kubeconfig
+      ansible.builtin.set_fact:
+        acm_managed_cluster_ca_bundle: "{{ acm_managed_cluster_ca_bundle if (acm_managed_cluster_ca_bundle | default('') | length > 0) else acm_spoke_kubeconfig_yaml.clusters[0].cluster['certificate-authority-data'] }}"
+
+    - name: Require ManagedCluster client config fields
+      ansible.builtin.assert:
+        that:
+          - acm_managed_cluster_api_url | length > 0
+          - acm_managed_cluster_ca_bundle | length > 0
+        fail_msg: >
+          Could not determine managedClusterClientConfigs url/caBundle.
+          Set acm_managed_cluster_api_url and acm_managed_cluster_ca_bundle,
+          or ensure cluster_kubeconfig has clusters[0].cluster.server and
+          certificate-authority-data.
+
+    - name: Create ManagedCluster namespace, ManagedCluster, and KlusterletAddonConfig on hub
+      ansible.builtin.shell: |
+        {{ oc_bin }} --kubeconfig {{ acm_hub_kubeconfig }} apply -f -
+      args:
+        stdin: "{{ lookup('template', item) }}"
+      loop:
+        - 01-namespace.yaml
+        - 02-managed-cluster.yaml
+        - 03-klusterlet-addon-config.yaml
+
+    - name: Create auto-import-secret from spoke kubeconfig
+      ansible.builtin.shell: |
+        {{ oc_bin }} --kubeconfig {{ acm_hub_kubeconfig }} create secret generic auto-import-secret \
+          -n {{ acm_managed_cluster_name }} \
+          --from-file=kubeconfig={{ cluster_kubeconfig }} \
+          --from-literal=autoImportRetry=5 \
+          --dry-run=client -o yaml \
+        | {{ oc_bin }} --kubeconfig {{ acm_hub_kubeconfig }} apply -f -
+
+    - name: Wait until ManagedCluster is JOINED
+      ansible.builtin.shell: |
+        {{ oc_bin }} --kubeconfig {{ acm_hub_kubeconfig }} get managedcluster {{ acm_managed_cluster_name }} \
+          -o jsonpath='{.status.conditions[?(@.type=="ManagedClusterJoined")].status}'
+      register: acm_joined
+      until: acm_joined.stdout == "True"
+      retries: 60
+      delay: 30
+      changed_when: false
+
+    - name: Wait until ManagedCluster is AVAILABLE
+      ansible.builtin.shell: |
+        {{ oc_bin }} --kubeconfig {{ acm_hub_kubeconfig }} get managedcluster {{ acm_managed_cluster_name }} \
+          -o jsonpath='{.status.conditions[?(@.type=="ManagedClusterConditionAvailable")].status}'
+      register: acm_available
+      until: acm_available.stdout == "True"
+      retries: 60
+      delay: 30
+      changed_when: false
+
+    - name: Show ManagedCluster status
+      ansible.builtin.command: >
+        {{ oc_bin }} --kubeconfig {{ acm_hub_kubeconfig }}
+        get managedcluster {{ acm_managed_cluster_name }}
+        -o wide
+      register: acm_mc_status
+      changed_when: false
+
+    - name: Display import result
+      ansible.builtin.debug:
+        msg: "{{ acm_mc_status.stdout_lines }}"

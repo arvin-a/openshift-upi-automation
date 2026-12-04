@@ -1,0 +1,111 @@
+---
+# Monitor day-2 node join and approve pending CSRs.
+# CSRs arrive in waves (bootstrap, then again after reboot) — approve in a loop
+# while waiting for the target node(s) to become Ready.
+# Expects: node_image_target_hosts, cluster_kubeconfig.
+# Override IPs with -e node_image_monitor_ips='["x.x.x.x"]' if needed.
+
+- name: Resolve monitor IP addresses for target hosts
+  ansible.builtin.set_fact:
+    node_image_monitor_ips: >-
+      {{
+        node_image_monitor_ips
+        | default(
+            node_image_target_hosts
+            | map('extract', hostvars)
+            | map(attribute='nic1')
+            | selectattr('ipv4', 'defined')
+            | map(attribute='ipv4')
+            | list
+          )
+      }}
+
+- name: Fail when no monitor IPs are available
+  ansible.builtin.assert:
+    that:
+      - node_image_monitor_ips | length > 0
+    fail_msg: >-
+      oc adm node-image monitor needs IP addresses.
+      Set nic1.ipv4 on each host being added, or pass
+      -e '{"node_image_monitor_ips":["x.x.x.x"]}'.
+
+- name: Approve CSRs and wait for target nodes Ready
+  ansible.builtin.shell: |
+    set +e
+    # Wave-safe: approve whatever is pending this iteration
+    "${OC_BIN}" get csr -o name 2>/dev/null | xargs -r "${OC_BIN}" adm certificate approve
+
+    # Bounded progress check (do not block forever on monitor alone)
+    timeout "${NODE_IMAGE_MONITOR_TIMEOUT}" \
+      "${OC_BIN}" adm node-image monitor \
+      --ip-addresses="${NODE_IMAGE_MONITOR_IPS}" \
+      || true
+
+    # Approve again in case a new wave appeared during monitor
+    "${OC_BIN}" get csr -o name 2>/dev/null | xargs -r "${OC_BIN}" adm certificate approve
+
+    missing=0
+    while IFS= read -r h; do
+      [ -z "${h}" ] && continue
+      ready="$("${OC_BIN}" get node "${h}" -o jsonpath="{.status.conditions[?(@.type==\"Ready\")].status}" 2>/dev/null)"
+      if [ "${ready}" = "True" ]; then
+        echo "Node ${h} is Ready"
+      else
+        echo "Node ${h} not Ready yet (status=${ready:-missing})"
+        missing=1
+      fi
+    done <<< "${NODE_IMAGE_TARGET_HOSTS}"
+
+    # Also surface any still-pending CSRs for the log
+    pending="$("${OC_BIN}" get csr 2>/dev/null | awk 'NR>1 && $NF=="Pending" {print $1}' | wc -l)"
+    echo "Pending CSRs: ${pending}"
+    exit "${missing}"
+  args:
+    executable: /bin/bash
+  environment:
+    KUBECONFIG: "{{ cluster_kubeconfig }}"
+    OC_BIN: "{{ oc_bin }}"
+    NODE_IMAGE_MONITOR_IPS: "{{ node_image_monitor_ips | join(',') }}"
+    NODE_IMAGE_MONITOR_TIMEOUT: "{{ node_image_monitor_timeout_seconds | default(45) }}"
+    NODE_IMAGE_TARGET_HOSTS: "{{ node_image_target_hosts | join('\n') }}"
+  register: node_image_join_wait
+  until: node_image_join_wait.rc == 0
+  retries: "{{ node_image_join_retries | default(60) }}"
+  delay: "{{ node_image_join_delay_seconds | default(30) }}"
+  changed_when: "'approved' in (node_image_join_wait.stdout | default('') | lower)"
+
+- name: Show join wait output
+  ansible.builtin.debug:
+    msg: "{{ node_image_join_wait.stdout_lines | default([]) }}"
+
+- name: Final CSR approval pass
+  ansible.builtin.shell: |
+    {{ oc_bin }} get csr -o name 2>/dev/null | xargs -r {{ oc_bin }} adm certificate approve
+  args:
+    executable: /bin/bash
+  environment:
+    KUBECONFIG: "{{ cluster_kubeconfig }}"
+  register: node_image_csr_final
+  changed_when: "'approved' in (node_image_csr_final.stdout | default('') | lower)"
+  failed_when: false
+
+- name: Show final CSR approve result
+  ansible.builtin.debug:
+    msg: "{{ node_image_csr_final.stdout_lines | default(['No CSR output']) }}"
+
+- name: Show current nodes
+  ansible.builtin.command:
+    argv:
+      - "{{ oc_bin }}"
+      - get
+      - nodes
+      - -o
+      - wide
+  environment:
+    KUBECONFIG: "{{ cluster_kubeconfig }}"
+  register: node_image_nodes
+  changed_when: false
+
+- name: Display nodes
+  ansible.builtin.debug:
+    msg: "{{ node_image_nodes.stdout_lines }}"

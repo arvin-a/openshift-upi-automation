@@ -1,7 +1,7 @@
 ---
 - name: Generate OCP agent ISO
   environment:
-    PATH: "{{ staging_dir }}:{{ lookup('env', 'PATH') }}"
+    PATH: "{{ staging_dir }}:/usr/local/sbin:/usr/local/bin:{{ ansible_env.HOME | default('') }}/.cargo/bin:/usr/sbin:/usr/bin:/sbin:/bin:{{ ansible_env.PATH | default('') }}"
   shell: |
     {{ openshift_install_bin }} agent create image --dir {{ ocp_install_dir }}
   register: openshift_agent_create_image

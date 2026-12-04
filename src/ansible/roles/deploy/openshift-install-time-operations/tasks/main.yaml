@@ -50,7 +50,7 @@
     # groups['worker'] | length renders as a native int (this var is a single Jinja expression),
     # while result.stdout from the shell module is always a string - cast both sides the same
     # way below or this comparison silently never succeeds.
-    worker_host_count: "{{ groups['worker'] | length }}" 
+    worker_host_count: "{{ groups.get('worker', []) | length }}" 
   shell: |
     {{ oc_bin }} get csr -o name | xargs {{ oc_bin }} adm certificate approve &> /dev/null
     {{ oc_bin }} get nodes | grep worker | wc -l
@@ -101,18 +101,13 @@
     {{ oc_bin }} get csr -o name | xargs {{ oc_bin }} adm certificate approve &> /dev/null
   when: install_type is defined and install_type == "upi"
 
-- name: Get kubeadmin password
-  shell:
-    cmd: "cat {{ ocp_install_dir }}/auth/kubeadmin-password"
-  register: kubeadmin_pass
-
 - name: Show kubeadmin password
-  ansible.builtin.debug: 
-    msg: 
+  ansible.builtin.debug:
+    msg:
       - "---------- Credentials ----------"
       - "kubeadmin"
-      - "{{ kubeadmin_pass.stdout }}"
-      - "---------------------------------"  
+      - "{{ lookup('file', kubeadmin_password_src_path) }}"
+      - "---------------------------------"
 
 # - name: Disable kube-proxy
 #   kubernetes.core.k8s_json_patch:

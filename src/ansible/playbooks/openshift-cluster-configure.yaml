@@ -56,6 +56,15 @@
   tags:
     - eject-virtual-cd
 
+- name: Import cluster into central ACM hub
+  hosts: localhost
+  connection: local
+  roles:
+    - role: deploy/openshift-acm-import-cluster
+      when: acm_import_enabled | default(false) | bool
+  tags:
+    - openshift-acm-import-cluster
+
 - name: Add HTPasswd auth provider
   hosts: localhost
   connection: local

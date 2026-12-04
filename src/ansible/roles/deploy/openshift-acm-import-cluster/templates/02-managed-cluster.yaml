@@ -1,0 +1,15 @@
+---
+apiVersion: cluster.open-cluster-management.io/v1
+kind: ManagedCluster
+metadata:
+  name: {{ acm_managed_cluster_name }}
+  labels:
+{% for key, value in acm_managed_cluster_labels.items() %}
+    {{ key }}: "{{ value }}"
+{% endfor %}
+spec:
+  hubAcceptsClient: true
+  leaseDurationSeconds: 60
+  managedClusterClientConfigs:
+    - url: "{{ acm_managed_cluster_api_url }}"
+      caBundle: "{{ acm_managed_cluster_ca_bundle }}"

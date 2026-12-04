@@ -21,8 +21,16 @@ hosts:
           type: ethernet
           state: up
           ipv4:
+{% if hostvars[node].nic1.ipv4 is defined %}
+            enabled: true
+            dhcp: false
+            address:
+              - ip: {{ hostvars[node].nic1.ipv4 }}
+                prefix-length: {{ hostvars[node].nic1.prefix_length }}
+{% else %}
             enabled: true
             dhcp: true
+{% endif %}
         - name: {{ hostvars[node].nic2.name | default(node + '-nic2') }}
           type: ethernet
           state: up

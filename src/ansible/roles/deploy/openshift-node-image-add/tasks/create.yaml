@@ -1,0 +1,103 @@
+---
+# Build day-2 node ISO with oc adm node-image create and stage it for BMC virtual media.
+# Expects: node_image_target_hosts (list of inventory hostnames), cluster_kubeconfig, pull_secret.
+
+- name: Require at least one target host for node-image create
+  ansible.builtin.assert:
+    that:
+      - node_image_target_hosts | length > 0
+    fail_msg: >-
+      No BM worker hosts selected for node-image create.
+      Add the host under worker (type: bm) and run with --limit <hostname>.
+
+- name: Require cluster kubeconfig for node-image create
+  ansible.builtin.stat:
+    path: "{{ cluster_kubeconfig }}"
+  register: node_image_kubeconfig_stat
+
+- name: Fail when cluster kubeconfig is missing
+  ansible.builtin.assert:
+    that:
+      - node_image_kubeconfig_stat.stat.exists
+    fail_msg: "cluster_kubeconfig not found at {{ cluster_kubeconfig }}"
+
+- name: Ensure node-image working directory exists
+  ansible.builtin.file:
+    path: "{{ node_image_dir }}"
+    state: directory
+    mode: "0750"
+
+- name: Write pull secret for oc adm node-image
+  ansible.builtin.copy:
+    content: "{{ pull_secret }}"
+    dest: "{{ node_image_pull_secret_path }}"
+    mode: "0600"
+
+- name: Render nodes-config.yaml
+  ansible.builtin.template:
+    src: nodes-config.yaml.j2
+    dest: "{{ node_image_dir }}/nodes-config.yaml"
+    mode: "0640"
+
+- name: Create day-2 node ISO
+  ansible.builtin.command:
+    argv:
+      - "{{ oc_bin }}"
+      - adm
+      - node-image
+      - create
+      - --dir={{ node_image_dir }}
+      - --registry-config={{ node_image_pull_secret_path }}
+      - --output-name={{ node_image_output_name }}
+  environment:
+    KUBECONFIG: "{{ cluster_kubeconfig }}"
+  register: node_image_create_result
+  changed_when: true
+
+- name: Find generated node ISO under node_image_dir
+  ansible.builtin.find:
+    paths: "{{ node_image_dir }}"
+    patterns:
+      - "{{ node_image_iso_file_name }}"
+      - "node*.iso"
+    file_type: file
+  register: node_image_iso_find
+
+- name: Fail when node ISO was not produced
+  ansible.builtin.assert:
+    that:
+      - node_image_iso_find.files | length > 0
+    fail_msg: >-
+      oc adm node-image create finished but no ISO was found under {{ node_image_dir }}.
+      stdout: {{ node_image_create_result.stdout | default('') }}
+      stderr: {{ node_image_create_result.stderr | default('') }}
+
+- name: Resolve node ISO path on controller
+  ansible.builtin.set_fact:
+    node_image_iso_src_path: "{{ (node_image_iso_find.files | sort(attribute='mtime', reverse=true) | first).path }}"
+
+- name: Normalize node ISO filename for BMC URL
+  ansible.builtin.copy:
+    src: "{{ node_image_iso_src_path }}"
+    dest: "{{ node_image_iso_file_path }}"
+    remote_src: true
+    mode: "0644"
+  when: node_image_iso_src_path != node_image_iso_file_path
+
+- name: Stage node ISO on webserver
+  ansible.builtin.copy:
+    src: "{{ node_image_iso_file_path }}"
+    dest: "{{ web_server.files_root_path }}/{{ node_image_iso_file_name }}"
+    mode: "0666"
+  become: true
+  delegate_to: "{{ groups.get('webserver', ['localhost']) | first }}"
+  when:
+    - "'webserver' in groups"
+    - "groups['webserver'] | length > 0"
+
+- name: Show staged node ISO URL
+  ansible.builtin.debug:
+    msg: >-
+      Node ISO ready for BMC mount:
+      {{ web_server.http_base_url }}/{{ node_image_iso_file_name }}
+      (targets: {{ node_image_target_hosts | join(', ') }})

@@ -15,6 +15,22 @@ ocp_network_type: "OVNKubernetes"  # Calico,Cilium,OVNKubernetes"
 ## Infra cluster vars
 infra_cluster_fqdn: "infra1.k8s.arvhomelab.com"
 infra_cluster_kubeconfig: "{{ staging_dir }}/{{ infra_cluster_fqdn }}-kubeconfig"
+
+## ACM import into central hub (after install). Set acm_import_enabled: true to run.
+## Requires acm_hub_kubeconfig on disk (usually infra_cluster_kubeconfig).
+acm_import_enabled: false
+acm_hub_kubeconfig: "{{ infra_cluster_kubeconfig }}"
+acm_managed_cluster_name: "{{ ocp_cluster_name }}"
+acm_managed_cluster_labels:
+  name: "{{ ocp_cluster_name }}"
+  cloud: auto-detect
+  vendor: OpenShift
+  cluster.open-cluster-management.io/clusterset: default
+acm_addon_application_manager: true
+acm_addon_policy_controller: true
+acm_addon_search_collector: true
+acm_addon_cert_policy_controller: true
+
 infra_cluster_bridge_name: "bridge1"
 # Must match (or be <=) the actual MTU of bridge1/its underlying NIC on the infra cluster nodes
 # (see openshift-create-bridge role). OVN-Kubernetes's overlay MTU (cluster-network-03-config.yaml)

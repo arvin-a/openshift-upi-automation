@@ -1,0 +1,21 @@
+---
+apiVersion: agent.open-cluster-management.io/v1
+kind: KlusterletAddonConfig
+metadata:
+  name: {{ acm_managed_cluster_name }}
+  namespace: {{ acm_managed_cluster_name }}
+spec:
+  clusterName: {{ acm_managed_cluster_name }}
+  clusterNamespace: {{ acm_managed_cluster_name }}
+  clusterLabels:
+{% for key, value in acm_managed_cluster_labels.items() %}
+    {{ key }}: "{{ value }}"
+{% endfor %}
+  applicationManager:
+    enabled: {{ acm_addon_application_manager | bool | lower }}
+  policyController:
+    enabled: {{ acm_addon_policy_controller | bool | lower }}
+  searchCollector:
+    enabled: {{ acm_addon_search_collector | bool | lower }}
+  certPolicyController:
+    enabled: {{ acm_addon_cert_policy_controller | bool | lower }}

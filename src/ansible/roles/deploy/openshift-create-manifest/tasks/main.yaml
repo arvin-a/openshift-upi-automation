@@ -1,4 +1,53 @@
 ---
+# Interactive shells often include /usr/local/bin or ~/.cargo/bin; Ansible's
+# non-interactive PATH may not, so openshift-install cannot find nmstatectl/butane.
+- name: Build PATH for openshift-install (nmstatectl, butane)
+  ansible.builtin.set_fact:
+    openshift_install_path: "/usr/local/sbin:/usr/local/bin:{{ ansible_env.HOME | default(lookup('env', 'HOME')) }}/.cargo/bin:/usr/sbin:/usr/bin:/sbin:/bin:{{ ansible_env.PATH | default('') }}"
+
+- name: Prepend nmstatectl_bin directory when set in common.yaml
+  ansible.builtin.set_fact:
+    openshift_install_path: "{{ nmstatectl_bin | dirname }}:{{ openshift_install_path }}"
+  when: nmstatectl_bin is defined
+
+- name: Locate nmstatectl (login-style PATH for rustup/cargo installs)
+  ansible.builtin.shell: |
+    set -e
+    if [ -f "${HOME}/.cargo/env" ]; then
+      # shellcheck disable=SC1090
+      . "${HOME}/.cargo/env"
+    fi
+    command -v nmstatectl
+  args:
+    executable: /bin/bash
+  environment:
+    HOME: "{{ ansible_env.HOME | default(lookup('env', 'HOME')) }}"
+  register: nmstatectl_resolved
+  changed_when: false
+  failed_when: false
+  when: nmstatectl_bin is not defined
+
+- name: Prepend discovered nmstatectl directory to openshift-install PATH
+  ansible.builtin.set_fact:
+    openshift_install_path: "{{ nmstatectl_resolved.stdout | dirname }}:{{ openshift_install_path }}"
+  when:
+    - nmstatectl_bin is not defined
+    - nmstatectl_resolved.rc == 0
+
+- name: Require nmstatectl for agent manifests (static network in agent-config)
+  ansible.builtin.fail:
+    msg: |
+      nmstatectl is not on PATH for openshift-install (required when hosts define nic2 / networkConfig).
+      On the Ansible controller as the user that runs the playbook:
+        which nmstatectl
+        sudo install -m 755 "$(which nmstatectl)" /usr/bin/nmstatectl
+      Or set the full path in common.yaml, e.g. nmstatectl_bin: /usr/local/bin/nmstatectl
+      Current openshift_install_path={{ openshift_install_path }}
+  when:
+    - install_type is not defined or install_type == "agent"
+    - nmstatectl_bin is not defined
+    - nmstatectl_resolved.rc != 0
+
 - name: remove OCP install folder
   file:
     state: absent
@@ -20,6 +69,11 @@
 - debug:
     msg:
       - "Rendezvous ip set to {{ rendezvous_ip }} for control node {{ groups['control'] | first }}"
+
+- name: Set install-config replica counts (safe when worker group is absent)
+  ansible.builtin.set_fact:
+    install_config_worker_replicas: "{{ (groups['worker'] | length) if ('worker' in groups) else 0 }}"
+    install_config_control_replicas: "{{ (groups['control'] | length) if ('control' in groups) else 0 }}"
 
 - name: Process OCP install config template
   template: 
@@ -44,11 +98,17 @@
     dest: "{{ staging_dir }}"
 
 - name: Create OCP manifests
+  environment:
+    PATH: "{{ openshift_install_path }}"
   shell: |
+    set -e
+    command -v nmstatectl
     {{ openshift_install_bin }} agent create cluster-manifests --dir {{ ocp_install_dir }}
   when: install_type is not defined or install_type == "agent"
 
 - name: Create UPI manifests
+  environment:
+    PATH: "{{ openshift_install_path }}"
   shell: |
     {{ openshift_install_bin }} create manifests --dir {{ ocp_install_dir }}
   when: install_type is defined and install_type == "upi"
@@ -58,6 +118,20 @@
     state: directory
     path: "{{ ocp_install_dir }}/openshift"
 
+# Teammate-provided oc-mirror outputs (IDMS + CatalogSource). No local oc-mirror run.
+# Drop YAMLs into mirror_cluster_resources_dir; they are embedded in the agent ISO via openshift/.
+- name: Embed provided IDMS and CatalogSource manifests for OLM
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ ocp_install_dir }}/openshift/"
+    mode: "0644"
+  with_fileglob:
+    - "{{ mirror_cluster_resources_dir }}/*.yaml"
+    - "{{ mirror_cluster_resources_dir }}/*.yml"
+  when:
+    - mirror_cluster_resources_dir is defined
+    - mirror_cluster_resources_dir | length > 0
+
 - name: Setting Jumbo Frames for OVN-Kubernetes
   ansible.builtin.template:
     src: cluster-network-03-config.yaml
@@ -66,6 +140,8 @@
   when: ocp_network_type == "OVNKubernetes"
 
 - name: Process wipe disk butane template
+  environment:
+    PATH: "{{ openshift_install_path }}"
   shell: |
     {{ butane_bin }} {{ staging_dir }}/98-worker-disk-wipe.bu -o {{ ocp_install_dir }}/openshift/98-worker-disk-wipe.yaml
 
