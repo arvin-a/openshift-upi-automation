@@ -7,7 +7,7 @@ Platform baseline settings and operators that every cluster (or every *hub* clus
 h2. Goals
 
 * Disconnected-friendly cluster bring-up (mirrors + catalogs from the start)
-* Consistent trust, security, and operator sources
+* Consistent trust, security, identity, and storage
 * Clear *hub vs spoke* behavior (ACM / GitOps only where appropriate)
 * A single place to extend {{openshift-kvm-bm-cluster-deploy.yaml}} → {{openshift-cluster-configure.yaml}}
 
@@ -25,6 +25,14 @@ Anything the installer and first OLM pulls must trust or resolve belongs in *day
 
 ----
 
+h2. What counts as baseline?
+
+*Baseline* = required for a usable, supportable platform cluster in this environment (disconnected, corporate TLS, operators from mirror, login, storage, logs, hub tooling when applicable).
+
+*Not baseline* = optional capacity or product features (Virt, MetalLB/EVPN, HCP/O^3 tenants) that some clusters enable later.
+
+----
+
 h2. Baseline checklist
 
 h3. 1. ImageDigestMirrorSet (IDMS) + CatalogSource — day-0
@@ -35,23 +43,21 @@ h3. 1. ImageDigestMirrorSet (IDMS) + CatalogSource — day-0
 
 # Mirroring team runs {{oc-mirror}} from {{vars/<cluster>/imageset-config.yaml}} (handoff; not run in-repo).
 # Place returned *IDMS* and *CatalogSource* YAMLs in: {{src/ocp-cluster-vars/vars/<cluster>/mirror-resources/}}
-# On deploy, {{deploy/openshift-create-manifest}} copies {{*.yaml}} / {{*.yml}} into {{ocp_install_dir/openshift/}}.
-# {{deploy/openshift-agent-iso-create-and-stage}} runs {{openshift-install agent create image}}, which embeds that directory in the Agent ISO.
+# On deploy, {{deploy/openshift-create-manifest}} copies YAMLs into {{ocp_install_dir/openshift/}}.
+# {{deploy/openshift-agent-iso-create-and-stage}} embeds that directory in the Agent ISO.
 # Bootstrap applies those manifests so the cluster starts with mirrors/catalogs already present.
 
-*Var:* {{mirror_cluster_resources_dir}} (default {{config_dir/mirror-resources}} in {{common.yaml}}).
+*Var:* {{mirror_cluster_resources_dir}} (default in {{common.yaml}}).
 
 {warning}
-Do *not* use this drop folder for large operator stacks that need readiness waits (see ACM / GitOps below).
+Do *not* use this drop folder for large operator stacks that need readiness waits (see ACM / GitOps).
 {warning}
 
 ----
 
 h3. 2. OperatorHub — disable default sources — day-0 or early day-2
 
-*Why:* On disconnected / mirrored clusters, Red Hat default OperatorHub sources fail or point at the wrong registries. Disable them and rely on mirrored *CatalogSource* objects.
-
-*Target config (conceptual):*
+*Why:* Default OperatorHub sources fail or point at the wrong registries when disconnected. Disable them; use mirrored CatalogSources.
 
 {code:yaml}
 apiVersion: config.openshift.io/v1
@@ -62,163 +68,193 @@ spec:
   disableDefaultSources: true
 {code}
 
-*Automation status:* Not yet a dedicated role; add early in configure (or as a day-0 {{openshift/}} manifest next to CatalogSources). Prefer applying *after* CatalogSources exist if done day-2.
+*Automation status:* Not yet a dedicated role (todo).
 
 ----
 
 h3. 3. Company CA certificates — day-0 and/or day-2
 
-*Why:* Registry, API proxies, and corporate TLS endpoints must be trusted by the cluster and by nodes.
-
 ||Path||Use||
 |Day-0 {{install-config}} {{additionalTrustBundle}}|Trust during install / agent pull|
-|Day-2 ConfigMap {{user-ca-bundle}} in {{openshift-config}} + Proxy {{trustedCA}}|Cluster-wide trust after install|
+|Day-2 {{user-ca-bundle}} + Proxy {{trustedCA}}|Cluster-wide trust after install|
 |Day-2 {{image.config}} {{additionalTrustedCA}}|Registry/mirror-specific trust|
 
-*Automation status:* Day-0 bundle supported via {{additional_trust_bundle}} / install-config template. Day-2 Proxy / image CA automation should be part of baseline configure if CAs change after install.
+*Automation status:* Day-0 via {{additional_trust_bundle}}; day-2 Proxy/image CA is a baseline todo.
 
 ----
 
 h3. 4. etcd encryption — day-2 (early)
 
-*Why:* Encrypts secrets in etcd at rest (API server encryption config).
+*Why:* Encrypt secrets in etcd at rest.
 
-*Notes:*
+*Notes:* {{APIServer}} encryption; apiserver rollout; wait before heavy operators.
 
-* Applied via {{APIServer}} cluster config ({{encryption.type: aescbc}} or {{aesgcm}} per platform policy).
-* Triggers kube-apiserver rollout; allow time to settle before heavy operator installs.
-* Run after basic API stability; before workloads that assume encryption is already on.
-
-*Automation status:* Not yet implemented; add a small configure role with wait for encryption migration complete.
+*Automation status:* Not yet implemented (todo).
 
 ----
 
-h3. 5. Hub flag → ACM + OpenShift GitOps — day-2 (hub only)
+h3. 5. Identity provider — day-2
 
-*Why:* Only the management cluster should run the ACM hub and (typically) cluster GitOps. Spoke clusters are imported into the hub.
+*Why:* {{kubeadmin}} is temporary. Baseline needs durable login (HTPasswd and/or corporate IdP).
 
-*Suggested var:*
+*What:* OAuth IdP(s); optional remove kubeadmin after verified; group/admin bindings.
+
+*Automation status:* {{configure/openshift-auth-provider}} (HTPasswd) wired in configure (tag {{openshift-auth-provider}}). Extend for OIDC if required.
+
+----
+
+h3. 6. Storage — day-2 (before logging / ACM / GitOps)
+
+*Why:* Logging/Loki, ACM, GitOps, and many operators need a default StorageClass and capacity.
+
+||Choice||When||
+|*LVM Operator*|Typical BM/lab local disks ({{storage_provider: lvm}})|
+|*ODF*|Shared/enterprise storage ({{storage_provider: odf}})|
+|Disk wipe / prepare|Worker data disks cleaned before storage deploy|
+
+Also ensure a *default StorageClass* exists.
+
+*Automation status:* {{openshift-clean-storage}}, {{openshift-lvm-operator-install}} / {{openshift-odf-install}} via {{storage_provider}} (today gated {{platform == kvm_bm}}).
+
+----
+
+h3. 7. Ingress TLS (apps) — day-2
+
+*Why:* Trusted {{*.apps.<cluster>}} certs for a usable platform.
+
+*What:* cert-manager (or company issuer); cert for default ingresscontroller; patch ingresscontroller.
+
+*Automation status:* {{openshift-cert-manager-operator-install}} + {{openshift-apps-cert-update}} wired.
+
+----
+
+h3. 8. Cluster metadata / labeling — day-2
+
+*Why:* Consistent labels (env, hub vs spoke, owner).
+
+*Automation status:* {{configure/openshift-cluster-metadata-set}} wired.
+
+----
+
+h3. 9. Hub flag → ACM + OpenShift GitOps — day-2 (hub only)
 
 {code:yaml}
-# vars/<cluster>/vars.yaml
-is_hub_cluster: true   # or cluster_role: hub | spoke
+is_hub_cluster: true
 {code}
 
 ||{{is_hub_cluster}}||Behavior||
-|{{true}}|Install RHACM (MultiClusterHub) + OpenShift GitOps operator (and base Argo CD instance if required)|
-|{{false}} / unset|Skip hub operators; optional *ACM managed-cluster import* into the central hub ({{acm_import_enabled}})|
+|{{true}}|Install RHACM + OpenShift GitOps|
+|{{false}} / unset|Skip hub operators; optional ACM spoke import ({{acm_import_enabled}})|
 
-*Automation status:*
-
-* RHACM: {{configure/openshift-rhacm-install}} exists; play in {{openshift-cluster-configure.yaml}} is currently *commented out* — re-enable behind {{is_hub_cluster}}.
-* ACM spoke import: {{deploy/openshift-acm-import-cluster}} (gated by {{acm_import_enabled}}).
-* GitOps: *not present* — new role required.
-
-{warning}
-Do *not* drop ACM/GitOps Subscriptions into {{mirror-resources}} for day-0: they need OLM readiness, storage, and ordered waits.
-{warning}
+*Automation status:* RHACM role exists but commented out; GitOps role missing (todo). Do *not* day-0 via {{mirror-resources}}.
 
 ----
 
-h3. 6. Cluster Logging + Loki — day-2 (after storage)
+h3. 10. Cluster Logging + Loki — day-2 (after storage)
 
-*Why:* Baseline observability for platform and app logs.
+*Why:* Baseline log observability. Needs storage.
 
-*Dependencies:* Default StorageClass / sufficient capacity (LVM or ODF in this repo).
+*Automation status:* {{deploy/openshift-logging-install}} exists; not in main configure yet (todo).
 
-*Automation status:* {{deploy/openshift-logging-install}} exists but is not wired into the main configure playbook — add behind a flag (e.g. {{logging_install: true}}) after storage plays.
+----
+
+h2. Also consider for baseline (recommended)
+
+||Item||Why||Day||Repo status||
+|NTP / time sync|Certs, etcd, logs|Day-0 + MCO|Partial|
+|SSH key for core|Break-glass|Day-0|{{rhcos_ssh_pub_key}}|
+|Pull secret|Image pulls|Day-0|{{pull_secret}}|
+|Network MTU / OVN|BM/jumbo|Day-0|OVN template in create-manifest|
+|Alertmanager contacts|Who gets paged|Day-2|Todo|
+|Monitoring PVCs|Persist Prometheus|Day-2|Optional / todo|
+|etcd backup schedule|DR|Day-2|Todo|
+|Compliance scanning|Security policy|Day-2|Todo|
 
 ----
 
 h2. Recommended execution order
 
-h3. During {{openshift-kvm-bm-cluster-deploy.yaml}} (new cluster)
-
 {code}
-[Day-0 — create-manifest / agent ISO]
-  1. IDMS + CatalogSource          (mirror-resources → openshift/)
-  2. additionalTrustBundle         (install-config, if required)
-  3. (optional) OperatorHub CR     (openshift/ manifest)
+[Day-0]
+  1. IDMS + CatalogSource
+  2. additionalTrustBundle
+  3. SSH / NTP
+  4. (optional) OperatorHub CR
 
 [Install]
-  4. Agent ISO boot, bootstrap, install-complete
+  5. Agent ISO → install-complete
 
-[Day-2 — openshift-cluster-configure.yaml]
-  5. OperatorHub disableDefaultSources   (if not day-0)
-  6. Company CA (Proxy / image)          (if not only day-0)
-  7. etcd encryption
-  8. Auth / ingress TLS / storage        (existing configure plays)
-  9. if is_hub_cluster: ACM + GitOps
- 10. Logging + Loki
- 11. Remaining platform features         (NMState, MetalLB, Virt, …)
+[Day-2]
+  6. OperatorHub disableDefaultSources
+  7. Company CA (Proxy / image)
+  8. etcd encryption
+  9. Identity provider
+ 10. Storage (LVM/ODF) + default StorageClass
+ 11. cert-manager + apps ingress TLS
+ 12. Cluster metadata
+ 13. if hub: ACM + GitOps
+ 14. Logging + Loki
+ 15. Optional: NMState, MetalLB, Virt, …
 {code}
-
-Spoke clusters skip step 9 hub installs; use ACM import when joining a hub.
 
 ----
 
 h2. Mapping to this repository
 
-||Baseline item||Repo location||Wired on deploy?||
-|IDMS + CatalogSource|{{mirror-resources/}} + {{openshift-create-manifest}}|Yes|
-|OperatorHub {{disableDefaultSources}}|—|No (todo)|
-|Company CA (install-config)|{{additional_trust_bundle}} / install-config template|Yes (if set)|
-|Company CA (Proxy / image)|Partial patterns elsewhere|Todo for baseline|
-|etcd encryption|—|No (todo)|
-|ACM hub install|{{configure/openshift-rhacm-install}}|Commented out|
-|ACM spoke import|{{deploy/openshift-acm-import-cluster}}|Optional flag|
-|OpenShift GitOps|—|No (todo)|
-|Logging|{{deploy/openshift-logging-install}}|Not in main configure|
-|Storage / auth / certs / NMState / MetalLB|Existing {{configure/*}} roles|Yes (see configure playbook)|
+||Baseline item||Repo location||Wired?||
+|IDMS + CatalogSource|{{mirror-resources/}} + create-manifest|Yes|
+|OperatorHub defaults off|—|Todo|
+|Company CA (install-config)|{{additional_trust_bundle}}|Yes if set|
+|etcd encryption|—|Todo|
+|Identity (HTPasswd)|{{openshift-auth-provider}}|Yes|
+|Storage LVM/ODF|clean-storage / lvm / odf|Yes|
+|Ingress TLS / cert-manager|cert-manager + apps-cert-update|Yes|
+|Metadata|{{openshift-cluster-metadata-set}}|Yes|
+|ACM hub|{{openshift-rhacm-install}}|Commented out|
+|ACM import|{{openshift-acm-import-cluster}}|Optional|
+|GitOps|—|Todo|
+|Logging|{{openshift-logging-install}}|Not in configure|
 
 ----
 
-h2. Suggested flags ({{vars/<cluster>/vars.yaml}})
+h2. Suggested flags
 
 {code:yaml}
 is_hub_cluster: false
 acm_import_enabled: false
-
-# Future baseline toggles
+storage_provider: lvm
 operatorhub_disable_default_sources: true
 etcd_encryption_enabled: true
 logging_install: true
-gitops_install: true          # only honored when is_hub_cluster
+gitops_install: true
+auth_provider_enabled: true
 {code}
 
 ----
 
-h2. Out of scope for “baseline” (optional platform features)
+h2. Out of scope for baseline
 
 * OpenShift Virtualization
 * MetalLB / EVPN / advanced networking
-* ODF vs LVM choice (required dependency for logging, but provider is cluster-specific)
 * HCP / O^3 tenant flows
 
-Document those in {{docs/kvm-bm.md}}, {{docs/O^3.md}}, {{docs/hcp.md}} as today.
+(Storage *provider choice* is baseline; Virt/MetalLB are optional platform features.)
 
 ----
 
 h2. Implementation follow-ups
 
-# Document OperatorHub + etcd encryption roles; add tags on {{openshift-cluster-configure.yaml}}.
-# Gate {{openshift-rhacm-install}} with {{is_hub_cluster}}; add {{configure/openshift-gitops-install}}.
-# Wire {{openshift-logging-install}} after storage with {{logging_install}}.
-# Optional day-2 CA role ({{user-ca-bundle}} + Proxy + image {{additionalTrustedCA}}).
-# Keep day-0 {{mirror-resources}} limited to *IDMS + CatalogSource* (and similar install-time CRs only).
+# OperatorHub + etcd encryption roles
+# Gate RHACM with {{is_hub_cluster}}; add GitOps role
+# Wire logging after storage
+# Day-2 CA role if needed
+# Keep {{mirror-resources}} to IDMS + CatalogSource only
+# OIDC IdP if policy requires beyond HTPasswd
+# etcd backup as DR baseline
 
 ----
 
-h2. Related docs
-
-* [KVM / BM ABI deploy|kvm-bm.md] — full deploy and configure flow
-* O^3 — tenant / infra patterns
-* Cluster drop dir: {{src/ocp-cluster-vars/vars/<cluster>/mirror-resources/README.md}}
-
-----
-
-{tip:title=How to paste into Confluence}
-*Confluence Cloud / new editor:* create a page → {{/markup}} or *Insert* → *Markup* → choose *Confluence Wiki* → paste this file’s contents.
-*Server / Data Center (legacy):* *Insert* → *Markup* → *Confluence Wiki*.
-Source of truth in git: {{docs/openshift-baseline-config.md}}
+{tip:title=How to paste into Confluence (Create → Paste)}
+Do *not* paste this wiki-markup file into Confluence Cloud new editor (you will see literal {{h1.}} / {{info}}).
+Instead: open the *rendered* {{docs/openshift-baseline-config.md}} on GitHub → Select all → Copy → Create page → Paste.
 {tip}
